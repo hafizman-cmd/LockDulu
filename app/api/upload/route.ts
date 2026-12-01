@@ -73,7 +73,7 @@ export async function POST(request: Request) {
       try {
         await requireActiveSeller(db(), sellerId);
       } catch (error) {
-        await storage.removeImage(image.name);
+        await storage.removeImage(image.name).catch(error => console.error(error));
         throw error;
       }
       return { url: image.url };

@@ -3,6 +3,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { db, writeTransaction } from "./db.ts";
 import { HttpError } from "./http.ts";
 import { garmentImages, garmentView, openDueDrops, releaseExpired } from "./inventory.ts";
+import { purgeDeletedListings, removeQueuedListingPhotos, requireAvailableImages } from "./listing-cleanup.ts";
 import { paymentConfigured } from "./payment.ts";
 import { hashToken } from "./security.ts";
 import { existingShop, requireActiveSeller, requireOrderSeller, unresolvedOrder } from "./shop-status.ts";
@@ -108,6 +109,10 @@ export type SellerHistory = Awaited<ReturnType<typeof sellerHistory>>;
 export async function updateShopProfile(sellerId: string, data: z.infer<typeof shopProfile>) {
   return writeTransaction(async tx => {
     await requireActiveSeller(tx, sellerId);
+    if (data.bannerImageUrl) {
+      const seller = await tx.seller.findUniqueOrThrow({ where: { id: sellerId }, select: { bannerImageUrl: true } });
+      if (data.bannerImageUrl !== seller.bannerImageUrl) await requireAvailableImages(tx, [data.bannerImageUrl]);
+    }
     await tx.seller.update({ where: { id: sellerId }, data });
     return { ok: true };
   });
@@ -137,8 +142,11 @@ export async function listGarment(sellerId: string, data: z.infer<typeof listing
     if (publishRequestId) {
       const existing = await tx.garment.findUnique({ where: { sellerId_publishRequestId: { sellerId, publishRequestId } }, select: { id: true, code: true } });
       if (existing) return existing;
+      const deleted = await tx.deletedListingPublish.findUnique({ where: { sellerId_publishRequestId: { sellerId, publishRequestId } } });
+      if (deleted) return { id: deleted.garmentId, code: deleted.code };
     }
     await requireListingDrop(tx, sellerId, dropId);
+    await requireAvailableImages(tx, data.images);
     const seller = await tx.seller.update({
       where: { id: sellerId }, data: { nextItemNumber: { increment: 1 } }, select: { nextItemNumber: true },
     });
@@ -160,13 +168,14 @@ export async function editGarment(sellerId: string, garmentId: string, data: z.i
     if (data.images.some(url => !/^\/api\/media\/[a-f0-9-]{36}\.webp$/.test(url) && !previousImages.includes(url))) {
       throw new HttpError("Upload a photo to replace a listing image.");
     }
+    await requireAvailableImages(tx, data.images.filter(url => !previousImages.includes(url)));
     return tx.garment.update({ where, data: { ...data, dropId }, select: { id: true, code: true } });
   });
 }
 
 export async function deleteGarment(sellerId: string, garmentId: string) {
-  await releaseExpired({ sellerId });
-  return writeTransaction(async tx => {
+  await releaseExpired({ id: garmentId, sellerId });
+  const names = await writeTransaction(async tx => {
     await requireActiveSeller(tx, sellerId);
     const deleted = await tx.garment.updateMany({
       where: { id: garmentId, sellerId, deletedAt: null, OR: [
@@ -175,11 +184,13 @@ export async function deleteGarment(sellerId: string, garmentId: string) {
       ] },
       data: { deletedAt: new Date(), hidden: true },
     });
-    if (deleted.count) return { ok: true };
+    if (deleted.count) return (await purgeDeletedListings(tx, { id: garmentId })).names;
     const item = await tx.garment.findFirst({ where: { id: garmentId, sellerId, deletedAt: null }, select: { id: true } });
     if (!item) throw new HttpError("This listing could not be found.", 404);
     throw new HttpError("This listing cannot be deleted while a reservation, receipt review, or Hold Box is active.", 409);
   });
+  await removeQueuedListingPhotos(names);
+  return { ok: true };
 }
 
 export async function setGarmentHidden(sellerId: string, garmentId: string, hidden: boolean) {
@@ -202,13 +213,15 @@ export async function setGarmentHidden(sellerId: string, garmentId: string, hidd
 export async function updateSettings(sellerId: string, data: z.infer<typeof settings>) {
   return writeTransaction(async tx => {
     await requireActiveSeller(tx, sellerId);
+    const seller = await tx.seller.findUniqueOrThrow({ where: { id: sellerId }, select: { qrCodeUrl: true } });
+    if (data.qrCodeUrl !== seller.qrCodeUrl) await requireAvailableImages(tx, [data.qrCodeUrl]);
     await tx.seller.update({ where: { id: sellerId }, data });
     return { ok: true };
   });
 }
 
 export async function markShipped(sellerId: string, orderIds: string[]) {
-  return writeTransaction(async tx => {
+  const names = await writeTransaction(async tx => {
     await requireOrderSeller(tx, sellerId);
     const orders = await tx.order.findMany({
       where: { sellerId, id: { in: orderIds }, paymentStatus: "VERIFIED_PAID" },
@@ -227,7 +240,7 @@ export async function markShipped(sellerId: string, orderIds: string[]) {
     } else if (orders.length !== 1) {
       throw new HttpError("Mark each Ship Now order shipped separately.", 409);
     }
-    if (orders.every(order => order.shippedAt || order.shipmentReconciledAt)) return { ok: true };
+    if (orders.every(order => order.shippedAt || order.shipmentReconciledAt)) return [];
     if (orders.some(order => order.shippedAt || order.shipmentReconciledAt || order.shipmentUnconfirmed)) {
       throw new HttpError("The shipment status has changed. Refresh before packing.", 409);
     }
@@ -242,19 +255,24 @@ export async function markShipped(sellerId: string, orderIds: string[]) {
       where: { sellerId, id: { in: orderIds }, shippedAt: null }, data: { shippedAt: new Date() },
     });
     if (updated.count !== orders.length) throw new HttpError("The parcel has changed. Refresh before packing.", 409);
-    return { ok: true };
+    return (await purgeDeletedListings(tx, { orderItem: { orderId: { in: orderIds } } })).names;
   });
+  await removeQueuedListingPhotos(names);
+  return { ok: true };
 }
 
 export async function reconcileShipment(sellerId: string, orderId: string) {
-  return writeTransaction(async tx => {
+  const names = await writeTransaction(async tx => {
     await requireOrderSeller(tx, sellerId);
     const where = { id: orderId, sellerId, paymentStatus: "VERIFIED_PAID", fulfillmentType: "SHIP_NOW", shippedAt: null } as const;
     const { count } = await tx.order.updateMany({ where: { ...where, shipmentUnconfirmed: true, shipmentReconciledAt: null },
       data: { shipmentUnconfirmed: false, shipmentReconciledAt: new Date() } });
-    if (count || await tx.order.findFirst({ where: { ...where, shipmentReconciledAt: { not: null } }, select: { id: true } })) return { ok: true };
+    if (count) return (await purgeDeletedListings(tx, { orderItem: { orderId } })).names;
+    if (await tx.order.findFirst({ where: { ...where, shipmentReconciledAt: { not: null } }, select: { id: true } })) return [];
     throw new HttpError("This order is no longer awaiting shipment review. Refresh the queue.", 409);
   });
+  await removeQueuedListingPhotos(names);
+  return { ok: true };
 }
 
 export async function queueShipment(sellerId: string, orderId: string) {

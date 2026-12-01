@@ -20,7 +20,7 @@ async function closeAbandonedOrders(tx: Prisma.TransactionClient, garmentIds: st
   });
 }
 
-export async function releaseExpired(scope: { sellerId: string } | { id: string }) {
+export async function releaseExpired(scope: { sellerId: string; id?: string } | { id: string }) {
   const where = { ...scope, status: "LOCKED" as const, lockedUntil: { lte: new Date() } };
   if (!await db().garment.findFirst({ where, select: { id: true } })) return;
   await writeTransaction(async tx => {

@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { isIP } from "node:net";
 import { Prisma } from "../generated/prisma/client.ts";
-import { db, writeTransaction } from "./db.ts";
+import { writeTransaction } from "./db.ts";
 import { HttpError } from "./http.ts";
 import { appKey } from "./security.ts";
 
@@ -18,7 +18,8 @@ export function checkoutClientKey(request: Request) {
 
 async function consume(tx: Prisma.TransactionClient, budgets: Budget[], message: string) {
   const now = BigInt(Date.now());
-  const values = budgets.map(({ key, max, windowMs }) => Prisma.sql`(${key}, ${max}, ${now + BigInt(windowMs)})`);
+  const values = budgets.map(({ key, max, windowMs }) =>
+    Prisma.sql`(${key}::text, ${max}::integer, ${now + BigInt(windowMs)}::bigint)`);
   const consumed = await tx.$executeRaw`
     WITH limits("key", "max", "expiresAt") AS (VALUES ${Prisma.join(values)})
     INSERT INTO "RequestBudget" ("key", "count", "expiresAt")
@@ -31,6 +32,9 @@ async function consume(tx: Prisma.TransactionClient, budgets: Budget[], message:
     ON CONFLICT ("key") DO UPDATE SET
       "count" = CASE WHEN "RequestBudget"."expiresAt" <= ${now} THEN 1 ELSE "RequestBudget"."count" + 1 END,
       "expiresAt" = CASE WHEN "RequestBudget"."expiresAt" <= ${now} THEN excluded."expiresAt" ELSE "RequestBudget"."expiresAt" END
+    WHERE "RequestBudget"."expiresAt" <= ${now} OR "RequestBudget"."count" < (
+      SELECT "max" FROM limits WHERE limits."key" = excluded."key"
+    )
   `;
   if (consumed !== budgets.length) throw new HttpError(message, 429);
   await tx.$executeRaw`
@@ -70,7 +74,7 @@ export async function limitSellerUpload(sellerId: string) {
 }
 
 export async function limitLockRequest(client: string) {
-  await consume(db(), [
+  await writeTransaction(tx => consume(tx, [
     { key: `lock-request:client:${client}`, max: 60, windowMs: minute },
-  ], "Too many checkout requests. Wait a minute and try again.");
+  ], "Too many checkout requests. Wait a minute and try again."));
 }

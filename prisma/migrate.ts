@@ -2,10 +2,10 @@ import "dotenv/config";
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { createClient } from "@libsql/client";
-import { databaseConfig } from "../lib/database-config.ts";
+import { tursoConfig } from "../lib/database-config.ts";
 
 const migrations = new URL("./migrations/", import.meta.url);
-const client = createClient(databaseConfig());
+const client = createClient(tursoConfig());
 
 try {
   const entries = await readdir(migrations, { withFileTypes: true });

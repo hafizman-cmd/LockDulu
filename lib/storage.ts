@@ -1,13 +1,14 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile, unlink } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
-import { del, get, put } from "@vercel/blob";
+import { BlobNotFoundError, del, get, head, put } from "@vercel/blob";
 import sharp from "sharp";
 import { appKey } from "./security.ts";
 import { HttpError } from "./http.ts";
 import { maxUpload, uploadImageSides, uploadSizeMessage, type UploadKind } from "./upload-limits.ts";
 
 const imageName = /^[a-f0-9-]{36}\.webp$/;
+export const mediaImageUrl = /^\/api\/media\/([a-f0-9-]{36}\.webp)$/;
 const receiptName = /^[a-f0-9-]{36}\.bin$/;
 const root = path.join(process.cwd(), "public", "uploads");
 const jpegSignature = Buffer.from([0xff, 0xd8, 0xff]);
@@ -46,12 +47,20 @@ function decrypt(data: Buffer) {
   return Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]);
 }
 
+function missingFile(error: unknown) {
+  return error instanceof BlobNotFoundError || (error as NodeJS.ErrnoException)?.code === "ENOENT";
+}
+
 async function removeFile(name: string, pattern: RegExp) {
   if (!pattern.test(name)) return;
-  if (useBlob()) {
-    await del(`lockdulu/${name}`).catch(error => console.error(error));
-  } else {
-    await unlink(path.join(root, name)).catch(error => console.error(error));
+  try {
+    if (useBlob()) await del(`lockdulu/${name}`);
+    else {
+      if (process.env.VERCEL) throw new Error("Connect a Blob store to this Vercel project.");
+      await unlink(path.join(root, name));
+    }
+  } catch (error) {
+    if (!missingFile(error)) throw error;
   }
 }
 
@@ -88,10 +97,28 @@ export const storage = {
     return { name, url: sealed ? name : `/api/media/${name}` };
   },
   async removeReceipt(name: string) {
-    await removeFile(name, receiptName);
+    await removeFile(name, receiptName).catch(error => console.error(error));
   },
   async removeImage(name: string) {
     await removeFile(name, imageName);
+  },
+  async hasImage(name: string) {
+    if (!imageName.test(name)) return false;
+    if (useBlob()) {
+      try {
+        await head(`lockdulu/${name}`);
+        return true;
+      } catch (error) {
+        if (!missingFile(error)) throw error;
+      }
+    }
+    if (process.env.VERCEL) return false;
+    try {
+      return (await stat(path.join(root, name))).isFile();
+    } catch (error) {
+      if (missingFile(error)) return false;
+      throw error;
+    }
   },
   async read(name: string, sealed = false) {
     if (!(sealed ? receiptName : imageName).test(name)) throw new HttpError("Image not found.", 404);

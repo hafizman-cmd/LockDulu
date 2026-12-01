@@ -16,15 +16,15 @@ export async function readDirectoryPage(query: string, requestedPage: number) {
   const database = db();
   const now = new Date();
   const search = searchKey(query.trim().replace(/^@/, ""));
-  // SQLite's lower() only folds ASCII. Check other names and whitespace in JS
-  // so searches keep the same behaviour for all shop names.
+  // Let JavaScript handle names outside printable ASCII so Unicode case and
+  // whitespace matching keep the same behavior across database locales.
   const candidates = search ? await database.$queryRaw<{ storeName: string; storeSlug: string }[]>`
     SELECT "storeName", "storeSlug"
     FROM "Seller"
     WHERE "status" = ${activeShop.status} AND (
-      "storeName" GLOB '*[^ -~]*' OR "storeSlug" GLOB '*[^ -~]*'
-      OR instr(lower(replace("storeName", ' ', '')), ${search}) > 0
-      OR instr(lower(replace("storeSlug", ' ', '')), ${search}) > 0
+      "storeName" COLLATE "C" ~ '[^ -~]' OR "storeSlug" COLLATE "C" ~ '[^ -~]'
+      OR strpos(lower(replace("storeName" COLLATE "C", ' ', '')), ${search}) > 0
+      OR strpos(lower(replace("storeSlug" COLLATE "C", ' ', '')), ${search}) > 0
     )
     ORDER BY "storeName" ASC, "storeSlug" ASC
   ` : null;

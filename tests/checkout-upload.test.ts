@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
 import sharp from "sharp";
 import { db } from "../lib/db.ts";
+import { createTestDatabase } from "./postgres-fixture.ts";
 import { limitBody } from "../lib/http.ts";
 import { lockItem, preparePayment } from "../lib/inventory.ts";
 import { limitReceiptUpload } from "../lib/request-budget.ts";
@@ -21,16 +20,14 @@ const details = {
 test("checkout validates uploads before reading bytes and applies shared quotas only to new work", async () => {
   const cwd = process.cwd();
   const directory = await mkdtemp(join(tmpdir(), "lockdulu-checkout-upload-"));
-  process.env.TURSO_DATABASE_URL = pathToFileURL(join(directory, "test.db")).href;
-  process.env.TURSO_AUTH_TOKEN = "";
   process.env.LOCKDULU_TEST_PAYMENTS = "1";
   process.env.SESSION_SECRET = "test-only-receipt-encryption-key-123456789";
   process.env.VERCEL = "";
   process.env.BLOB_READ_WRITE_TOKEN = "";
   process.env.BLOB_STORE_ID = "";
 
+  const closeDatabase = await createTestDatabase();
   try {
-    execFileSync(process.execPath, ["--experimental-strip-types", "prisma/migrate.ts"]);
     process.chdir(directory);
     const hooks = registerHooks({
       resolve(specifier, context, nextResolve) {
@@ -113,7 +110,7 @@ test("checkout validates uploads before reading bytes and applies shared quotas 
     await db().requestBudget.update({ where: { key }, data: { expiresAt: 0n } });
     assert.notEqual((await lockItem(second.id, "d".repeat(64))).quote.orderId, reservation.quote.orderId);
   } finally {
-    await db().$disconnect();
+    await closeDatabase();
     process.chdir(cwd);
     await rm(directory, { recursive: true, maxRetries: 5 });
   }

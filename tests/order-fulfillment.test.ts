@@ -1,28 +1,23 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
 import { createClient } from "@libsql/client";
 import { adminTransferCases, moderateShop } from "../lib/admin.ts";
 import { db } from "../lib/db.ts";
+import { createTestDatabase } from "./postgres-fixture.ts";
 import { lockItem, orderState, preparePayment, readItem, readStore, reportTransfer, reviewOrder, submitReceipt, updateBuyerTransfer, updateSellerTransfer } from "../lib/inventory.ts";
 import { dashboardData, deleteGarment, editGarment, listGarment, lockerLookup, lockerSavedOrders, markShipped, queueShipment, reconcileShipment, requestDispatch, sellerHistory, setGarmentHidden, updateShopProfile } from "../lib/seller.ts";
 import { whatsapp } from "../lib/catalog.ts";
+import { storage } from "../lib/storage.ts";
 
 const buyerPhone = "60123456789";
 const address = "12 Jalan Merdeka, Kuala Lumpur";
 const delivery = { buyerName: "Test Buyer", buyerPhone, shippingAddress: address, fulfillmentType: "SHIP_NOW" } as const;
 
-test("paid orders stay actionable and Hold Box parcels contain only the selected pieces", async () => {
+test("paid orders stay actionable and Hold Box parcels contain only the selected pieces", async t => {
   process.env.LOCKDULU_TEST_PAYMENTS = "1";
-  const directory = await mkdtemp(join(tmpdir(), "lockdulu-fulfillment-"));
-  process.env.TURSO_DATABASE_URL = pathToFileURL(join(directory, "test.db")).href;
-  process.env.TURSO_AUTH_TOKEN = "";
+  const closeDatabase = await createTestDatabase();
   try {
-    execFileSync(process.execPath, ["--experimental-strip-types", "prisma/migrate.ts"]);
     const settings = { bio: "", whatsappNumber: "60192222222", qrCodeUrl: "/sample/duitnow.svg",
       qrAccountName: "Test shop", qrBankLabel: "Test bank", passwordHash: "test" };
     const shop = await db().seller.create({ data: { ...settings, storeName: "First shop", storeSlug: "first" } });
@@ -74,6 +69,7 @@ test("paid orders stay actionable and Hold Box parcels contain only the selected
     await reviewOrder(shop.id, ship.id, true);
     await assert.rejects(deleteGarment(other.id, ship.garment.id), { status: 404 });
     await deleteGarment(shop.id, ship.garment.id);
+    assert.ok(await db().garment.findUnique({ where: { id: ship.garment.id } }));
     assert.equal((await dashboardData(shop.id))?.items.length, 0);
     assert.equal(await readItem(ship.garment.id), null);
     assert.equal((await lockerLookup(ship.id, [ship.token]))[0]?.title, "Test garment B-001");
@@ -98,6 +94,8 @@ test("paid orders stay actionable and Hold Box parcels contain only the selected
     await markShipped(shop.id, [ship.id]);
     const shippedAt = (await lockerLookup(ship.id, [ship.token]))[0]?.shippedAt;
     assert.ok(shippedAt);
+    assert.equal(await db().garment.findUnique({ where: { id: ship.garment.id } }), null);
+    assert.equal((await lockerLookup(ship.id, [ship.token]))[0]?.title, "Test garment B-001");
     await markShipped(shop.id, [ship.id]);
     assert.equal((await lockerLookup(ship.id, [ship.token]))[0]?.shippedAt, shippedAt);
     assert.equal((await dashboardData(shop.id))?.orders.length, 0);
@@ -202,6 +200,7 @@ test("paid orders stay actionable and Hold Box parcels contain only the selected
     await preparePayment(legacy.id, legacy.token, delivery);
     await submitReceipt(legacy.id, legacy.token, delivery, "test.bin");
     await reviewOrder(shop.id, legacy.id, true);
+    await deleteGarment(shop.id, legacy.garment.id);
     await db().order.update({ where: { id: legacy.id }, data: { shipmentUnconfirmed: true } });
     await assert.rejects(markShipped(shop.id, [legacy.id]), { status: 409 });
     await reconcileShipment(shop.id, legacy.id);
@@ -209,6 +208,7 @@ test("paid orders stay actionable and Hold Box parcels contain only the selected
     const [legacyOrder] = await lockerLookup(legacy.id, [legacy.token]);
     assert.equal(legacyOrder.shippedAt, null);
     assert.ok(legacyOrder.shipmentReconciledAt);
+    assert.equal(await db().garment.findUnique({ where: { id: legacy.garment.id } }), null);
     assert.equal((await dashboardData(shop.id))?.orders.some(order => order.id === legacy.id), false);
 
     const listing = {
@@ -216,6 +216,7 @@ test("paid orders stay actionable and Hold Box parcels contain only the selected
       conditionGrade: "LIKE_NEW", conditionNotes: "", images: ["/api/media/aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa.webp"], flawPins: [],
     } as const;
     const values = { ...listing, images: [...listing.images], flawPins: [] };
+    t.mock.method(storage, "hasImage", async () => true);
     await db().seller.updateMany({ where: { id: { in: [shop.id, other.id] } }, data: { nextItemNumber: 30 } });
     const publishRequestId = "bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb";
     const firstPublish = await listGarment(shop.id, values, null, publishRequestId);
@@ -236,8 +237,7 @@ test("paid orders stay actionable and Hold Box parcels contain only the selected
     await assert.rejects(editGarment(shop.id, firstPublish.id, values, null), { status: 409 });
     await assert.rejects(editGarment(other.id, firstPublish.id, values, null), { status: 409 });
   } finally {
-    await db().$disconnect();
-    await rm(directory, { recursive: true, maxRetries: 5 });
+    await closeDatabase();
   }
 });
 

@@ -4,10 +4,18 @@ See the [README](../README.md) for local setup and the [coding guide](../AGENTS.
 
 ## Database and production
 
-- `npm run db:migrate` applies and records SQL migrations on the database selected by `TURSO_DATABASE_URL`. Existing PostgreSQL records require a separate transfer to the Turso schema. The seed preserves existing orders, inventory changes, and settings. It uses `SEED_SELLER_PASSWORD` when it first creates the sample seller.
+- `npm run db:migrate` applies and records PostgreSQL migrations using `DIRECT_URL`. The app uses `DATABASE_URL`. On Supabase, use the session pooler on port 5432 for migrations and the transaction pooler on port 6543 for app traffic. The seed preserves existing orders, inventory changes, and settings. It uses `SEED_SELLER_PASSWORD` when it first creates the sample seller.
 - Apply migrations to the target database before deploying schema-dependent code. Run `npm run typecheck`, `npm run build`, and `npm start`. Use HTTPS for seller sessions and PWA installation. The service worker registers in production and caches an offline shell. Availability and payments require a network connection.
+- Run `npm run db:cleanup-listings` with the deployment's database and media storage configuration to purge eligible listings deleted by earlier releases. The same command retries photo removals after a storage failure.
 - Set `APP_ORIGIN` to the public HTTPS origin behind a proxy. On Vercel, connect a private Blob store and make `BLOB_STORE_ID` available. The SDK uses Vercel OIDC credentials. `BLOB_READ_WRITE_TOKEN` also works for local development and older connections. Transfer existing `public/uploads/` assets to Blob before using them on Vercel.
 - Local development without Blob uses `public/uploads/`. Garment and QR images are served through the media route. Receipts are encrypted and served through the authenticated seller receipt route. Keep `SESSION_SECRET` with your backups because receipt encryption derives its key from it. Preserve a way to decrypt existing receipts when rotating it. Users can select images up to 32 MiB. Files larger than 4 MiB are resized in the browser when its image decoder supports the selected format. Resized QR images and receipts are encoded as PNG. The API still caps upload files at 4 MiB. Set the hosting request-body limit to allow that size plus 32 KiB of multipart overhead.
+
+### Moving from Turso to Supabase
+
+1. Configure `DIRECT_URL` and `DATABASE_URL` for Supabase, and set `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` for the source database. Keep the existing production session secret and Blob configuration when deploying the PostgreSQL build.
+2. Run `npm run db:migrate` to initialize the new PostgreSQL schema, then `npm run db:import-turso` to rehearse the import. The importer reads a source snapshot, checks row counts and foreign keys, and rolls back all imported rows by default. The new tables must be empty.
+3. Before the final import, pause writes to the Turso deploy so no checkout or seller update can land after the snapshot. Run `npm run db:import-turso -- --commit` and compare the printed counts with the source.
+4. Configure the pooled `DATABASE_URL` in Vercel Production and deploy the PostgreSQL build. Check storefronts, existing locker links, seller sign-in, and order status before reopening writes. Keep the Turso snapshot available for recovery. If new writes have reached Supabase, reconcile them before any rollback to Turso.
 
 ## Checkout and fulfillment
 
@@ -21,7 +29,7 @@ See the [README](../README.md) for local setup and the [coding guide](../AGENTS.
 
 - Register from `/dashboard` with a shop name, handle, WhatsApp number, and a password of at least 12 characters. Save the password in a password manager. Self-service password reset is unavailable.
 - Before sharing a live shop, add a real DuitNow QR and its account and bank details, and verify the WhatsApp number in **Settings → Shop profile**. Shops can edit their name, description, and storefront image. The default jacket is used when there is no shop image. Drops use their shop's image. Create live or scheduled drops in Settings. A due drop opens on a catalog fetch or lock attempt.
-- **Inventory → Hide listing** prevents new reservations once any active lock ends. Buyers can still track submitted orders. Listings can be edited or deleted when eligible. Sold listings are soft-deleted so order history and fulfillment remain available. **History** shows receipt review, shipment events and merchandise revenue excluding shipping. Garment costs and expenses are outside that total.
+- **Inventory → Hide listing** prevents new reservations once any active lock ends. Buyers can still track submitted orders. Deleting an available listing removes its record and any uploaded photos that other records do not use. A deleted sold listing stays available to fulfillment until the shipment is recorded or reconciled, then its listing details and unused photos are removed. Buyers and sellers retain order details and receipt history. **History** shows receipt review, shipment events and merchandise revenue excluding shipping. Garment costs and expenses are outside that total.
 
 ## Admin dashboard
 

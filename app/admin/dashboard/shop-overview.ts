@@ -7,8 +7,8 @@ const shopsPerPage = 20;
 export async function readShopOverview(requestedPage: number, handle: string, status?: "ACTIVE" | "HELD") {
   const database = db();
   const where = status ? { status } : existingShop;
-  const handleMatch = Prisma.sql`instr(lower("storeSlug"), ${handle}) > 0
-    AND ${status ? Prisma.sql`"status" = ${status}` : Prisma.sql`"status" != 'DELETED'`}`;
+  const handleMatch = Prisma.sql`strpos(lower("storeSlug" COLLATE "C"), ${handle}) > 0
+    AND ${status ? Prisma.sql`"status" = ${status}::"ShopStatus"` : Prisma.sql`"status" != 'DELETED'`}`;
   const [totals, listings, filteredCount] = await Promise.all([
     database.seller.groupBy({ by: ["status"], where: existingShop, _count: true }),
     database.garment.count({ where: { seller: existingShop, deletedAt: null } }),

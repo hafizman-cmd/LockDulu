@@ -1,26 +1,20 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
 import { adminOverview, moderateShop } from "../lib/admin.ts";
 import { db } from "../lib/db.ts";
+import { createTestDatabase } from "./postgres-fixture.ts";
 import { lockItem, orderState, preparePayment, readItem, readStore, reviewOrder, submitReceipt } from "../lib/inventory.ts";
 import { buyerStatus } from "../lib/catalog.ts";
 import { createDrop, dashboardData, deleteGarment, listGarment, lockerLookup, markShipped, requestDispatch, sellerHistory, updateSettings, updateShopProfile } from "../lib/seller.ts";
 import { readShopDirectory } from "../lib/shop-directory.ts";
 import { requireActiveSeller } from "../lib/shop-status.ts";
+import { storage } from "../lib/storage.ts";
 
-test("shop moderation blocks active checkouts and hides held and deleted shops", async () => {
+test("shop moderation blocks active checkouts and hides held and deleted shops", async t => {
   process.env.LOCKDULU_TEST_PAYMENTS = "1";
-  const directory = await mkdtemp(join(tmpdir(), "lockdulu-shop-moderation-"));
-  process.env.TURSO_DATABASE_URL = pathToFileURL(join(directory, "test.db")).href;
-  process.env.TURSO_AUTH_TOKEN = "";
 
+  const closeDatabase = await createTestDatabase();
   try {
-    execFileSync(process.execPath, ["--experimental-strip-types", "prisma/migrate.ts"]);
     const settings = {
       qrCodeUrl: "/sample/duitnow.svg", qrAccountName: "Test seller", qrBankLabel: "Test bank",
       shippingFee: "8.00", holdBoxDays: 7,
@@ -36,6 +30,7 @@ test("shop moderation blocks active checkouts and hides held and deleted shops",
     assert.equal((await readStore(shop.storeSlug))?.store.bio, "Vintage clothes");
     assert.equal((await readStore(shop.storeSlug))?.store.bannerImageUrl, null);
     const bannerImageUrl = "/api/media/12345678-1234-1234-1234-123456789012.webp";
+    t.mock.method(storage, "hasImage", async () => true);
     await updateShopProfile(shop.id, { storeName: "Updated shop", bio: "Vintage clothes", bannerImageUrl });
     assert.equal((await dashboardData(shop.id))?.seller.bannerImageUrl, bannerImageUrl);
     assert.equal((await readStore(shop.storeSlug))?.store.bannerImageUrl, bannerImageUrl);
@@ -165,7 +160,6 @@ test("shop moderation blocks active checkouts and hides held and deleted shops",
     assert.equal((await lockerLookup(confirmed.quote.orderId, [secondToken]))[0]?.shopStatus, "DELETED");
     assert.ok((await lockerLookup(confirmed.quote.orderId, [secondToken]))[0]?.shippedAt);
   } finally {
-    await db().$disconnect();
-    await rm(directory, { recursive: true, maxRetries: 5 });
+    await closeDatabase();
   }
 });

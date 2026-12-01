@@ -10,8 +10,8 @@ test("development replaces a cached Prisma client when the generated client relo
   }).outputText;
   const scope = { process: { env: { NODE_ENV: "development" } } };
   const dependencies = {
-    "@prisma/adapter-libsql": { PrismaLibSql: class {} },
-    "./database-config.ts": { databaseConfig: () => ({}) },
+    "@prisma/adapter-pg": { PrismaPg: class {} },
+    "./database-config.ts": { postgresConfig: () => ({}) },
     "node:timers/promises": { setTimeout },
   };
   const load = PrismaClient => {

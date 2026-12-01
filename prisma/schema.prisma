@@ -5,7 +5,7 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
 }
 
 enum GarmentStatus {
@@ -165,6 +165,7 @@ model Order {
   items               OrderItem[]
 
   @@index([sellerId, paymentStatus])
+  @@index([sellerId, createdAt, id])
   @@index([buyerPhone, paymentStatus])
   @@index([sellerId, dispatchGroupId])
   @@index([transferEscalatedAt, transferResolvedAt])
@@ -197,4 +198,17 @@ model RequestBudget {
   expiresAt BigInt
 
   @@index([expiresAt])
+}
+
+model DeletedListingPublish {
+  sellerId         String
+  publishRequestId String
+  garmentId        String
+  code             String
+
+  @@id([sellerId, publishRequestId])
+}
+
+model ListingPhotoCleanup {
+  name String @id
 }
