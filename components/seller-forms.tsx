@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ImagePlus, Minus, Plus, QrCode, Trash2 } from "lucide-react";
-import { categories, grades, type GarmentView, type Pin } from "@/lib/catalog";
+import { maxFlawPins, overviewPhotoNames, overviewPhotos, type ListingFlaw } from "@/app/listing-photos";
+import { categories, grades, type GarmentView } from "@/lib/catalog";
 import { garmentBackgrounds, makeGarmentPhoto, prepareGarmentCutout, type GarmentBackground } from "@/lib/garment-background";
 import type { DashboardData } from "@/lib/seller";
 import { imageSelectionSizeMessage, maxSelectedImage } from "@/lib/upload-limits";
@@ -40,12 +41,15 @@ const pinCoordinate = (value: number) => Math.round(Math.min(100, Math.max(0, va
 
 export function QuickList({ data, item, onClose, onListed }: { data: DashboardData; item?: GarmentView; onClose: () => void; onListed: (code: string) => Promise<void> }) {
   const [grade, setGrade] = useState<keyof typeof grades>(item?.conditionGrade ?? "VINTAGE_FADE");
-  const [photos, setPhotos] = useState<(string | null)[]>(() => [0, 1, 2].map(index => item?.images[index] ?? null));
+  const [photos, setPhotos] = useState<(string | null)[]>(() => {
+    const existing = item ? overviewPhotos(item.images, item.flawPins) : [];
+    return overviewPhotoNames.map((_, index) => existing[index] ?? null);
+  });
   const [background, setBackground] = useState<GarmentBackground>(item ? "Original" : "White");
   const [cutout, setCutout] = useState<FrontCutout | null>(null);
   const savedFront = useRef<{ source: string; background: GarmentBackground; url: string } | null>(null);
   const [uploading, setUploading] = useState(0);
-  const [pins, setPins] = useState<Pin[]>(item?.flawPins ?? []);
+  const [pins, setPins] = useState<ListingFlaw[]>(item?.flawPins ?? []);
   const [activePin, setActivePin] = useState<number | null>(null);
   const [pinPhoto, setPinPhoto] = useState<"front" | "back">("front");
   const [pinFeedback, setPinFeedback] = useState("");
@@ -95,23 +99,26 @@ export function QuickList({ data, item, onClose, onListed }: { data: DashboardDa
     };
   }, [front, newFront]);
 
-  async function attach(file: File, index: number) {
+  async function attach(file: File, save: (url: string) => void) {
     setUploading(count => count + 1); setError("");
     try {
-      const url = await sendImage(file, "garment");
-      setPhotos(current => current.map((photo, i) => i === index ? url : photo));
-      if (index === 0) {
-        setBackground("White");
-        setCutout(null);
-        savedFront.current = null;
-      }
-      if (index < 2) {
-        const photo = index === 0 ? "front" : "back";
-        setPins(current => current.filter(pin => (pin.photo ?? "front") !== photo));
-        setActivePin(null);
-        if (index === 1 && !photos[0]) setPinPhoto("back");
-      }
+      save(await sendImage(file, "garment"));
     } catch (exception) { setError(message(exception)); } finally { setUploading(count => count - 1); }
+  }
+
+  function saveOverviewPhoto(url: string, index: number) {
+    setPhotos(current => current.map((photo, i) => i === index ? url : photo));
+    if (index === 0) {
+      setBackground("White");
+      setCutout(null);
+      savedFront.current = null;
+    }
+    if (index < 2) {
+      const photo = index === 0 ? "front" : "back";
+      setPins(current => current.filter(pin => (pin.photo ?? "front") !== photo));
+      setActivePin(null);
+      if (index === 1 && !photos[0]) setPinPhoto("back");
+    }
   }
 
   async function retryPublish() {
@@ -168,7 +175,8 @@ export function QuickList({ data, item, onClose, onListed }: { data: DashboardDa
           listing: { title: fields.get("title"), brand: fields.get("brand"), price: fields.get("price"),
             category: fields.get("category"), conditionNotes: fields.get("conditionNotes"),
             pitInches: Number(pit), lengthInches: Number(length), conditionGrade: grade,
-            images: [frontUrl, ...photos.slice(1).filter(Boolean)], flawPins: pins,
+            images: [frontUrl, ...photos.slice(1).filter(Boolean), ...pins.flatMap(pin => pin.closeUp ? [pin.closeUp] : [])],
+            flawPins: pins,
           },
         };
         let listed: { code: string };
@@ -210,11 +218,12 @@ export function QuickList({ data, item, onClose, onListed }: { data: DashboardDa
           <label>Condition notes<textarea name="conditionNotes" maxLength={1000} rows={2} defaultValue={item?.conditionNotes} /></label>
         </fieldset>
         <fieldset className="stack quick-list-group"><legend>Photos</legend><div className="photo-fields">
-          {["Front", "Back", "Tag"].map((label, i) => <label className="file-field" key={label}>
+          {overviewPhotoNames.map((label, i) => <label className="file-field" key={label}>
             {i === 0 && previewColor && preview ? <img src={preview} alt="" style={{ backgroundColor: previewColor }} /> :
               photos[i] ? <GarmentPhoto src={photos[i]!} alt="" /> : <ImagePlus size={21} strokeWidth={1.5} />}
             <span>{label}</span><input type="file" aria-label={`${label} photo`} accept="image/*" disabled={busy || uploading > 0} onChange={event => {
-              const file = event.target.files?.[0]; event.target.value = ""; if (file) void attach(file, i);
+              const file = event.target.files?.[0]; event.target.value = "";
+              if (file) void attach(file, url => saveOverviewPhoto(url, i));
             }} />
           </label>)}
         </div>
@@ -235,8 +244,8 @@ export function QuickList({ data, item, onClose, onListed }: { data: DashboardDa
             <img className="front-background-preview" src={preview} alt="Front photo preview" style={{ backgroundColor: previewColor }} />
           </fieldset>}
         </fieldset>
-        {(photos[0] || photos[1]) && <fieldset className="pin-editor quick-list-group">
-          <legend>Flaw pins</legend><p id={pinInstructions} className="muted">Select a spot on the photo or press Enter on it to add a pin. Focus a pin and use arrow keys to move it. Hold Shift for larger steps.</p>
+        {(photos[0] || photos[1]) && <fieldset className="pin-editor quick-list-group" disabled={uploading > 0}>
+          <legend>Flaws</legend><p id={pinInstructions} className="muted">Mark each flaw on the front or back photo, then add a note and an optional close-up. Press Enter on the photo to place a pin. Use the arrow keys to move it, or hold Shift for larger steps.</p>
           <div className="grade-pills" role="group" aria-label="Photo to mark">
             {(["front", "back"] as const).map((photo, i) => <button type="button" key={photo}
               disabled={!photos[i]} aria-pressed={pinPhoto === photo} className={pinPhoto === photo ? "selected" : ""}
@@ -244,8 +253,8 @@ export function QuickList({ data, item, onClose, onListed }: { data: DashboardDa
           </div>
           {photos[pinPhoto === "front" ? 0 : 1] && <>
             <div className="pin-canvas">
-              <button ref={pinCanvas} type="button" aria-label={`Place a flaw pin on the ${pinPhoto} photo`} aria-describedby={pinInstructions} aria-disabled={pins.length >= 12} onClick={event => {
-                if (pins.length >= 12) return;
+              <button ref={pinCanvas} type="button" aria-label={`Place a flaw pin on the ${pinPhoto} photo`} aria-describedby={pinInstructions} aria-disabled={pins.length >= maxFlawPins} onClick={event => {
+                if (pins.length >= maxFlawPins) return;
                 const bounds = event.currentTarget.getBoundingClientRect();
                 if (!bounds.width || !bounds.height) return;
                 const x = event.detail ? pinCoordinate((event.clientX - bounds.left) / bounds.width * 100) : 50;
@@ -274,6 +283,18 @@ export function QuickList({ data, item, onClose, onListed }: { data: DashboardDa
                 {Object.values(pinDirections).map(({ offset, label, Icon }) =>
                   <button key={label} className="icon-button" type="button" aria-label={label} onClick={() => movePin(activePin, offset)}><Icon size={17} aria-hidden="true" /></button>
                 )}
+              </div>
+              <div className="flaw-close-up-field">
+                <label className="file-field">
+                  {pins[activePin].closeUp ? <GarmentPhoto src={pins[activePin].closeUp} alt="" /> : <ImagePlus size={21} strokeWidth={1.5} />}
+                  <span>{pins[activePin].closeUp ? "Replace close-up" : "Add close-up (optional)"}</span>
+                  <input type="file" accept="image/*" aria-label={`Flaw ${activePin + 1} close-up photo`} onChange={event => {
+                    const file = event.target.files?.[0]; event.target.value = "";
+                    if (file) void attach(file, closeUp => setPins(current => current.map((pin, i) => i === activePin ? { ...pin, closeUp } : pin)));
+                  }} />
+                </label>
+                {pins[activePin].closeUp && <button type="button" className="button" onClick={() =>
+                  setPins(pins.map((pin, i) => i === activePin ? { ...pin, closeUp: undefined } : pin))}>Remove close-up</button>}
               </div>
             </>}
           </>}

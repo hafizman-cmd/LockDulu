@@ -3,8 +3,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  ChevronLeft, ChevronRight, Clock3, Copy, Download, ImagePlus, LockKeyhole, MessageCircle, Package, Ruler, ShieldCheck, Truck,
+  ChevronLeft, ChevronRight, Clock3, Copy, Download, ImagePlus, LockKeyhole, MessageCircle, Package, Ruler, ScanLine, ShieldCheck, Truck,
 } from "lucide-react";
+import { flawCount, overviewPhotoNames, overviewPhotos, type ListingFlaw } from "@/app/listing-photos";
 import { buyerStatus, grades, malaysiaTime, money, rejectionMessage, timer, whatsapp, type GarmentView, type Quote } from "@/lib/catalog";
 import type { readItem } from "@/lib/inventory";
 import { action, forgetLock, json, message, randomToken, readLocal, removeLocal, RequestError, savedLocks, saveLock, upload, useClock, usePolling, writeLocal, type SavedLock } from "./client";
@@ -19,48 +20,91 @@ type OrderState = {
 };
 type Completed = { orderId: string; code: string; status: Exclude<OrderStatus, "AWAITING_RECEIPT">; rejectionReason?: string | null };
 const defaultDelivery: Delivery = { buyerName: "", buyerPhone: "", shippingAddress: "", fulfillmentType: "SHIP_NOW" };
-const photoNames = ["Front", "Back", "Tag"];
 const deliveryKey = "lockdulu.rememberedDelivery";
 const storageWarning = "This browser couldn’t save access to your order. Before paying, allow browser storage and try again, or open LockDulu in your regular browser.";
 
-function Gallery({ item }: { item: GarmentView }) {
+function Gallery({ item, onFlaw }: { item: GarmentView; onFlaw: (index: number) => void }) {
   const [index, setIndex] = useState(0);
-  const [pin, setPin] = useState<number | null>(null);
   const [loadedPhoto, setLoadedPhoto] = useState<string | null>(null);
   const touchdown = useRef(0);
-  const photo = item.images[index];
-  const photoName = photoNames[index] ?? "Photo";
+  const images = overviewPhotos(item.images, item.flawPins);
+  const currentIndex = Math.min(index, Math.max(0, images.length - 1));
+  const photo = images[currentIndex];
+  const photoName = overviewPhotoNames[currentIndex] ?? "Photo";
   const photoLoaded = !!photo && loadedPhoto === photo;
   const markPhotoLoaded = useCallback((image: HTMLImageElement | null) => {
     if (photo && image?.naturalWidth && image.naturalHeight) setLoadedPhoto(photo);
   }, [photo]);
-  const go = (next: number) => { setIndex((next + item.images.length) % item.images.length); setPin(null); };
+  const go = (next: number) => setIndex((next + images.length) % images.length);
   return <div className="gallery">
+    {item.flawPins.length > 0 && <button type="button" className="flaw-gallery-trigger" aria-haspopup="dialog" onClick={() => onFlaw(0)}>
+      <ScanLine size={18} aria-hidden="true" /><span>View {flawCount(item.flawPins.length)}</span><ChevronRight size={18} aria-hidden="true" />
+    </button>}
     <div className="gallery-main" onTouchStart={event => { touchdown.current = event.changedTouches[0].clientX; }}
       onTouchEnd={event => {
-        if (item.images.length < 2) return;
+        if (images.length < 2) return;
         const dx = event.changedTouches[0].clientX - touchdown.current;
-        if (Math.abs(dx) > 48) go(index + (dx < 0 ? 1 : -1));
+        if (Math.abs(dx) > 48) go(currentIndex + (dx < 0 ? 1 : -1));
       }}>
       <div className="gallery-photo">
         <GarmentPhoto key={photo} src={photo} alt={`${item.title} · ${photoName}`}
           ref={markPhotoLoaded} onLoad={event => markPhotoLoaded(event.currentTarget)}
           onUnavailable={() => setLoadedPhoto(current => current === photo ? null : current)} />
-        {photoLoaded && index < 2 && item.flawPins.map((point, i) => (point.photo ?? "front") === (index === 0 ? "front" : "back") && <button key={i} className="flaw-pin" style={{ left: `${point.x}%`, top: `${point.y}%` }}
-          aria-label={`View flaw ${i + 1} on ${photoName.toLowerCase()} photo`} aria-pressed={i === pin} onClick={() => setPin(pin === i ? null : i)}>{i + 1}</button>)}
+        {photoLoaded && currentIndex < 2 && item.flawPins.map((point, i) => (point.photo ?? "front") === (currentIndex === 0 ? "front" : "back") && <button type="button" key={i} className="flaw-pin"
+          style={{ left: `clamp(22px, ${point.x}%, 100% - 22px)`, top: `clamp(22px, ${point.y}%, 100% - 22px)` }}
+          aria-label={`View flaw ${i + 1} on ${photoName.toLowerCase()} photo`} aria-haspopup="dialog" onClick={() => onFlaw(i)}>{i + 1}</button>)}
       </div>
-      {item.images.length > 1 && <div className="gallery-arrows">
-        <button className="icon-button" aria-label="Previous photo" onClick={() => go(index - 1)}><ChevronLeft size={20} strokeWidth={1.5} /></button>
-        <button className="icon-button" aria-label="Next photo" onClick={() => go(index + 1)}><ChevronRight size={20} strokeWidth={1.5} /></button>
+      {images.length > 1 && <div className="gallery-arrows">
+        <button className="icon-button" aria-label="Previous photo" onClick={() => go(currentIndex - 1)}><ChevronLeft size={20} strokeWidth={1.5} /></button>
+        <button className="icon-button" aria-label="Next photo" onClick={() => go(currentIndex + 1)}><ChevronRight size={20} strokeWidth={1.5} /></button>
       </div>}
     </div>
-    {photoLoaded && pin !== null && item.flawPins[pin] && <div className="pin-note" role="status"><b>{pin + 1}</b> {item.flawPins[pin].note}</div>}
-    {item.images.length > 1 && <div className="thumbnails" role="group" aria-label="Garment photos">
-      {item.images.map((image, i) => <button className={i === index ? "selected" : ""} key={i} onClick={() => go(i)} aria-pressed={i === index}>
-        <GarmentPhoto src={image} alt="" /><span>{photoNames[i] ?? "Photo"}</span>
+    {images.length > 1 && <div className="thumbnails" role="group" aria-label="Garment photos">
+      {images.map((image, i) => <button className={i === currentIndex ? "selected" : ""} key={i} onClick={() => go(i)} aria-pressed={i === currentIndex}>
+        <GarmentPhoto src={image} alt="" /><span>{overviewPhotoNames[i] ?? "Photo"}</span>
       </button>)}
     </div>}
   </div>;
+}
+
+function FlawPhoto({ flaw, number, image }: { flaw: ListingFlaw; number: number; image?: string }) {
+  const [showLocation, setShowLocation] = useState(false);
+  const [failedCloseUp, setFailedCloseUp] = useState(false);
+  const [aspectRatio, setAspectRatio] = useState<number | null>(null);
+  const hasCloseUp = !!flaw.closeUp && !failedCloseUp;
+  const side = flaw.photo === "back" ? "back" : "front";
+  const markLoaded = (photo: HTMLImageElement | null) => {
+    if (photo?.naturalWidth && photo.naturalHeight) setAspectRatio(photo.naturalWidth / photo.naturalHeight);
+  };
+  return <>
+    {hasCloseUp && !showLocation ? <div className="flaw-close-up">
+      <GarmentPhoto src={flaw.closeUp} alt={`Close-up of flaw ${number}`} onUnavailable={() => setFailedCloseUp(true)} />
+    </div> : <div className="flaw-location" style={aspectRatio ? { width: `min(100%, ${54 * aspectRatio}dvh)` } : undefined}>
+      <GarmentPhoto src={image} alt={`Garment ${side} with flaw ${number} marked`} ref={markLoaded}
+        onLoad={event => markLoaded(event.currentTarget)} onUnavailable={() => setAspectRatio(null)} unavailableLabel="Flaw photo unavailable" />
+      {aspectRatio && <span className="flaw-pin" aria-hidden="true" style={{ left: `${flaw.x}%`, top: `${flaw.y}%` }}>{number}</span>}
+    </div>}
+    {hasCloseUp && image && <button className="button flaw-photo-toggle" type="button" onClick={() => setShowLocation(!showLocation)}>
+      {showLocation ? "Show close-up" : `Show location on ${side} photo`}
+    </button>}
+  </>;
+}
+
+function FlawGallery({ item, index, onChange, onClose }: { item: GarmentView; index: number; onChange: (index: number) => void; onClose: () => void }) {
+  const flaws: ListingFlaw[] = item.flawPins;
+  const flaw = flaws[index];
+  const image = overviewPhotos(item.images, flaws)[flaw.photo === "back" ? 1 : 0];
+  const go = (step: number) => onChange((index + step + flaws.length) % flaws.length);
+  return <Sheet title={`Flaw ${index + 1} of ${flaws.length}`} onClose={onClose}>
+    <div className="stack flaw-gallery">
+      <p aria-live="polite">{flaw.note}</p>
+      <FlawPhoto key={`${index}:${flaw.closeUp ?? ""}:${image ?? ""}`} flaw={flaw} number={index + 1} image={image} />
+      {flaws.length > 1 && <div className="flaw-gallery-nav">
+        <button className="button" type="button" onClick={() => go(-1)}><ChevronLeft size={18} aria-hidden="true" />Previous flaw</button>
+        <button className="button" type="button" onClick={() => go(1)}>Next flaw<ChevronRight size={18} aria-hidden="true" /></button>
+      </div>}
+    </div>
+  </Sheet>;
 }
 
 function Schematic({ item }: { item: GarmentView }) {
@@ -90,6 +134,7 @@ export function ItemDetail({ initial }: { initial: ItemData }) {
   const [active, setActive] = useState<SavedLock | null>(null);
   const [quote, setQuote] = useState<Quote | null>(null);
   const [open, setOpen] = useState(false);
+  const [selectedFlaw, setSelectedFlaw] = useState<number | null>(null);
   const [step, setStep] = useState<1 | 2>(1);
   const [done, setDone] = useState<Completed | null>(null);
   const [delivery, setDelivery] = useState(defaultDelivery);
@@ -365,7 +410,7 @@ export function ItemDetail({ initial }: { initial: ItemData }) {
         <ChevronLeft size={18} strokeWidth={1.5} aria-hidden="true" /> Back
       </Link>
       <div className="detail-grid">
-        <Gallery item={item} />
+        <Gallery item={item} onFlaw={setSelectedFlaw} />
         <div className="detail-copy">
           <div className="detail-top"><span className="eyebrow">{item.code} / {item.category}</span><Stage item={item} now={now} buyer /></div>
           <h1>{item.title}</h1><p className="muted">{item.brand}</p>
@@ -377,7 +422,9 @@ export function ItemDetail({ initial }: { initial: ItemData }) {
               <h3>Flaw notes</h3>
               <ol role="list">
                 {item.flawPins.map((point, i) => <li key={i}>
-                  <strong>{photoNames[point.photo === "back" ? 1 : 0]} photo</strong> <span>{point.note}</span>
+                  <button className="flaw-note-link" type="button" aria-haspopup="dialog" onClick={() => setSelectedFlaw(i)}>
+                    {`View flaw ${i + 1} · ${point.photo === "back" ? "Back" : "Front"}`}
+                  </button> <span>{point.note}</span>
                 </li>)}
               </ol>
             </div>}
@@ -400,6 +447,7 @@ export function ItemDetail({ initial }: { initial: ItemData }) {
         {!open && error && <Notice>{error}</Notice>}
       </div>
     </div>
+    {selectedFlaw !== null && item.flawPins[selectedFlaw] && <FlawGallery item={item} index={selectedFlaw} onChange={setSelectedFlaw} onClose={() => setSelectedFlaw(null)} />}
     </>}
     {open && (quote || done) && <Sheet title={done?.status === "EXPIRED" || expired && !busy ? "Reservation expired" : done?.status === "VERIFIED_PAID" ? "Payment confirmed" : done?.status === "REJECTED" ? "Payment receipt rejected" : done ? "Payment receipt received" : "Checkout"} closeDisabled={busy} onClose={() => { setOpen(false); setError(""); }}>
       {done?.status === "EXPIRED" || expired && !busy ? <div className="stack">

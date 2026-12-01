@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Clock3, Globe2, Grid2x2, ScanLine, SlidersHorizontal, Tag } from "lucide-react";
+import { flawCount } from "@/app/listing-photos";
 import type { readStore } from "@/lib/inventory";
 import { categories, grades, malaysiaDropDate, measurements, money, timer } from "@/lib/catalog";
 import { ActiveLock, AvailabilityNotice, CatalogUnavailable, Footer, GarmentPhoto, Header, Sheet, Stage } from "./common";
@@ -142,6 +143,7 @@ export function Storefront({ initial }: { initial: StoreData }) {
               <div className="card-row"><strong>{money(item.price)}</strong><Stage item={item} now={now} buyer /></div>
               <p><span>{item.category === "Pants" ? "Flat waist × Outseam" : "Pit-to-pit × Labuh"}</span><b>{measurements(item)}</b></p>
               {item.status === "AVAILABLE" && item.locksOpen && <p>{grades[item.conditionGrade]}</p>}
+              {item.flawPins.length > 0 && <p><strong className="card-flaw-count">{flawCount(item.flawPins.length)}</strong></p>}
             </div>
           </Link>)}
         </div> : <div className="empty surface"><Globe2 size={25} strokeWidth={1.5} />

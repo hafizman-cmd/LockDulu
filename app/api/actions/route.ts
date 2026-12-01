@@ -7,10 +7,11 @@ import { lockItem, orderState, preparePayment, reportTransfer, reviewOrder, upda
 import { checkPassword, passwordHash } from "@/lib/password";
 import { currentSeller, sellerSession, sessionCookie, sessionSeconds } from "@/lib/security";
 import { createDrop, dashboardData, deleteGarment, editGarment, listGarment, lockerLookup, lockerSavedOrders, markShipped, queueShipment, reconcileShipment, requestDispatch, sellerHistory, setGarmentHidden, updateSettings, updateShopProfile } from "@/lib/seller";
-import { buyerTransferUpdate, delivery, id, listing, listingEdit, newDrop, orderNumber, phone, receiptRejection, sellerTransferUpdate, settings, shopProfile, token, transferReference, transferVersion } from "@/lib/validation";
+import { buyerTransferUpdate, delivery, id, newDrop, orderNumber, phone, receiptRejection, sellerTransferUpdate, settings, shopProfile, token, transferReference, transferVersion } from "@/lib/validation";
 import { existingShop } from "@/lib/shop-status";
 import { storage } from "@/lib/storage";
 import { checkoutClientKey } from "@/lib/request-budget";
+import { listingEditWithCloseUps, listingWithCloseUps } from "./listing";
 
 const reservedHandles = new Set([
   "admin", "api", "dashboard", "item", "locker", "sample", "uploads", "models", "_next",
@@ -104,8 +105,8 @@ export async function POST(request: Request) {
         return reviewOrder(seller, id.parse(body.id), paid, paid ? undefined : receiptRejection.parse(body.reason));
       }
       case "history": return sellerHistory(seller, z.number().int().min(1).max(1_000_000).parse(body.page));
-      case "list": return listGarment(seller, listing.parse(body.listing), id.nullable().parse(body.dropId), token.optional().parse(body.requestId));
-      case "editListing": return editGarment(seller, id.parse(body.id), listingEdit.parse(body.listing), id.nullable().parse(body.dropId));
+      case "list": return listGarment(seller, listingWithCloseUps.parse(body.listing), id.nullable().parse(body.dropId), token.optional().parse(body.requestId));
+      case "editListing": return editGarment(seller, id.parse(body.id), listingEditWithCloseUps.parse(body.listing), id.nullable().parse(body.dropId));
       case "deleteListing": return deleteGarment(seller, id.parse(body.id));
       case "hideListing": return setGarmentHidden(seller, id.parse(body.id), z.boolean().parse(body.hidden));
       case "settings": return updateSettings(seller, settings.parse(body.settings));
